@@ -6,6 +6,7 @@ namespace Grazulex\LaravelArc\Support\Traits;
 
 use Grazulex\LaravelArc\Support\DtoCollection;
 use Grazulex\LaravelArc\Support\Export\ExporterFactory;
+use Grazulex\LaravelArc\Support\Export\FormatEscaper;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Contracts\Pagination\Paginator;
 use Illuminate\Support\Collection;
@@ -320,13 +321,13 @@ trait ConvertsData
 
         foreach ($data as $key => $value) {
             if (is_array($value)) {
-                $output .= "[{$key}]\n";
+                $output .= '['.FormatEscaper::tomlKey($key)."]\n";
                 foreach ($value as $subKey => $subValue) {
-                    $output .= "{$subKey} = ".$this->toTomlValue($subValue)."\n";
+                    $output .= FormatEscaper::tomlKey($subKey).' = '.$this->toTomlValue($subValue)."\n";
                 }
                 $output .= "\n";
             } else {
-                $output .= "{$key} = ".$this->toTomlValue($value)."\n";
+                $output .= FormatEscaper::tomlKey($key).' = '.$this->toTomlValue($value)."\n";
             }
         }
 
@@ -421,11 +422,11 @@ trait ConvertsData
 
         foreach ($data as $key => $value) {
             if (is_array($value)) {
-                $output .= $spaces.$key.":\n";
+                $output .= $spaces.FormatEscaper::yamlKey($key).":\n";
                 $output .= static::toSimpleYamlStatic($value, $indent + 1);
             } else {
-                $value = is_string($value) ? "\"$value\"" : (string) $value;
-                $output .= $spaces.$key.': '.$value."\n";
+                $value = is_string($value) ? FormatEscaper::yamlString($value) : (string) $value;
+                $output .= $spaces.FormatEscaper::yamlKey($key).': '.$value."\n";
             }
         }
 
@@ -462,10 +463,10 @@ trait ConvertsData
     {
         foreach ($data as $key => $value) {
             if (is_array($value)) {
-                $subnode = $xml->addChild(is_numeric($key) ? 'item' : $key);
+                $subnode = FormatEscaper::addXmlChild($xml, $key);
                 static::arrayToXmlStatic($value, $subnode);
             } else {
-                $xml->addChild(is_numeric($key) ? 'item' : $key, htmlspecialchars((string) $value));
+                FormatEscaper::addXmlChild($xml, $key, htmlspecialchars((string) $value));
             }
         }
     }
@@ -479,7 +480,7 @@ trait ConvertsData
     private function toTomlValue(mixed $value): string
     {
         if (is_string($value)) {
-            return '"'.addslashes($value).'"';
+            return FormatEscaper::tomlString($value);
         }
 
         if (is_bool($value)) {
@@ -511,11 +512,11 @@ trait ConvertsData
 
         foreach ($data as $key => $value) {
             if (is_array($value)) {
-                $output .= $spaces.$key.":\n";
+                $output .= $spaces.FormatEscaper::yamlKey($key).":\n";
                 $output .= $this->toSimpleYaml($value, $indent + 1);
             } else {
-                $value = is_string($value) ? "\"$value\"" : (string) $value;
-                $output .= $spaces.$key.': '.$value."\n";
+                $value = is_string($value) ? FormatEscaper::yamlString($value) : (string) $value;
+                $output .= $spaces.FormatEscaper::yamlKey($key).': '.$value."\n";
             }
         }
 
@@ -552,10 +553,10 @@ trait ConvertsData
     {
         foreach ($data as $key => $value) {
             if (is_array($value)) {
-                $subnode = $xml->addChild(is_numeric($key) ? 'item' : $key);
+                $subnode = FormatEscaper::addXmlChild($xml, $key);
                 $this->arrayToXml($value, $subnode);
             } else {
-                $xml->addChild(is_numeric($key) ? 'item' : $key, htmlspecialchars((string) $value));
+                FormatEscaper::addXmlChild($xml, $key, htmlspecialchars((string) $value));
             }
         }
     }

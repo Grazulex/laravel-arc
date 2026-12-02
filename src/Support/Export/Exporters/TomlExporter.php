@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Grazulex\LaravelArc\Support\Export\Exporters;
 
 use Grazulex\LaravelArc\Support\Export\AbstractExporter;
+use Grazulex\LaravelArc\Support\Export\FormatEscaper;
 
 /**
  * TOML exporter for DTOs.
@@ -61,14 +62,14 @@ final class TomlExporter extends AbstractExporter
                 // For now, convert to simple string representation
                 $value = json_encode($value);
             } elseif (is_string($value)) {
-                $value = '"'.addslashes($value).'"';
+                $value = FormatEscaper::tomlString($value);
             } elseif (is_bool($value)) {
                 $value = $value ? 'true' : 'false';
             } elseif (is_null($value)) {
                 continue; // Skip null values in TOML
             }
 
-            $output .= "{$key} = {$value}\n";
+            $output .= FormatEscaper::tomlKey($key)." = {$value}\n";
         }
 
         return $output;
