@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Grazulex\LaravelArc;
 
+use BackedEnum;
 use Grazulex\LaravelArc\Console\Commands\DtoDefinitionInitCommand;
 use Grazulex\LaravelArc\Console\Commands\DtoDefinitionListCommand;
 use Grazulex\LaravelArc\Console\Commands\DtoDefinitionValidateCommand;
@@ -14,6 +15,7 @@ use Grazulex\LaravelArc\Support\Validation\Rules\EnumExists;
 use Grazulex\LaravelArc\Support\Validation\Rules\InEnum;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\ServiceProvider;
+use Illuminate\Validation\Rules\Enum;
 
 final class LaravelArcServiceProvider extends ServiceProvider
 {
@@ -74,6 +76,31 @@ final class LaravelArcServiceProvider extends ServiceProvider
 
             return $rule->passes($attribute, $value);
         });
+
+        // Règle enum:\App\Enums\Foo, générée pour les champs enum déclarant une classe
+        // (Laravel ne propose la règle enum que sous forme d'objet, Rule::enum())
+        if (! array_key_exists('enum', Validator::make([], [])->extensions)) {
+            Validator::extend('enum', function ($attribute, $value, $parameters): bool {
+                $enumClass = is_string($parameters[0] ?? null) ? mb_ltrim($parameters[0], '\\') : '';
+
+                if ($enumClass === '' || ! enum_exists($enumClass)) {
+                    return false;
+                }
+
+                if (is_subclass_of($enumClass, BackedEnum::class)) {
+                    return (new Enum($enumClass))->passes($attribute, $value);
+                }
+
+                // Enum pur : la valeur doit être le nom d'un des cas
+                foreach ($enumClass::cases() as $case) {
+                    if ($case->name === $value) {
+                        return true;
+                    }
+                }
+
+                return false;
+            });
+        }
 
         // Messages de validation personnalisés
         Validator::replacer('in_enum', function ($message, $attribute, $rule, $parameters): string {
