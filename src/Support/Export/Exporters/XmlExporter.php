@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Grazulex\LaravelArc\Support\Export\Exporters;
 
 use Grazulex\LaravelArc\Support\Export\AbstractExporter;
+use Grazulex\LaravelArc\Support\Export\FormatEscaper;
 use SimpleXMLElement;
 
 /**
@@ -74,10 +75,10 @@ final class XmlExporter extends AbstractExporter
     {
         foreach ($data as $key => $value) {
             if (is_array($value)) {
-                $subElement = $xmlElement->addChild($key);
+                $subElement = FormatEscaper::addXmlChild($xmlElement, $key);
                 $this->arrayToXml($value, $subElement);
             } else {
-                $xmlElement->addChild($key, htmlspecialchars((string) $value));
+                FormatEscaper::addXmlChild($xmlElement, $key, htmlspecialchars((string) $value));
             }
         }
     }

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.9.0] - 2026-12-02
+
+### Security
+
+- `dto:generate` keeps `enum` constraints (`values`, `class`, `enum_class`) and field `transformers` from YAML definitions; a string `enum:\Class` validation rule is registered. **Regenerate your DTOs** (`php artisan dto:generate --all --force`). See [GHSA-5676-2qh7-5fp5](https://github.com/Grazulex/laravel-arc/security/advisories/GHSA-5676-2qh7-5fp5).
+- XML, YAML and TOML exports escape keys and strings.
+
+### Upgrade notes
+
+- After regeneration, out-of-list enum values are rejected and `fromArray()` applies transformers; an unknown transformer name throws `InvalidArgumentException`.
+- XML export: a key that is not a valid XML name becomes `<item key="…">`.
+
 ## [v1.5.0] - 2026-10-08
 
 ### Changed

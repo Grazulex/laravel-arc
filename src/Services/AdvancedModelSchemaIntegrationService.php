@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Grazulex\LaravelArc\Services;
 
+use Grazulex\LaravelArc\Generator\DtoGenerationContext;
+use Grazulex\LaravelArc\Generator\Validators\EnumValidatorGenerator;
 use Grazulex\LaravelModelschema\Schema\ModelSchema;
 use Symfony\Component\Yaml\Yaml;
 
@@ -156,6 +158,12 @@ final class AdvancedModelSchemaIntegrationService
                     'attributes' => $field->attributes,
                 ],
             ];
+
+            // ModelSchema only keeps its own keys: restore the Arc-specific options of the definition
+            $definition = $yamlData['fields'][$field->name] ?? null;
+            if (is_array($definition)) {
+                $arcFields[$field->name] = $this->restoreArcFieldOptions($field->name, $arcFields[$field->name], $definition);
+            }
         }
 
         return [
@@ -171,6 +179,50 @@ final class AdvancedModelSchemaIntegrationService
             'relations' => [], // TODO: Relations depuis ModelSchema
             'options' => $modelSchema->options,
         ];
+    }
+
+    /**
+     * Restore the Arc-specific field options that ModelSchema does not carry:
+     * the enum allow-list (values / class) and the field transformers.
+     *
+     * @param  array<string, mixed>  $arcField
+     * @param  array<mixed>  $definition  The field definition as written in the YAML file
+     * @return array<string, mixed>
+     */
+    private function restoreArcFieldOptions(string $name, array $arcField, array $definition): array
+    {
+        if (isset($definition['transformers']) && is_array($definition['transformers']) && $definition['transformers'] !== []) {
+            $arcField['transformers'] = array_values($definition['transformers']);
+        }
+
+        if (($definition['type'] ?? null) !== 'enum') {
+            return $arcField;
+        }
+
+        // The field generators accept both 'class' and 'enum_class'
+        if (! isset($definition['class']) && isset($definition['enum_class'])) {
+            $definition['class'] = $definition['enum_class'];
+        }
+
+        $enumRules = (new EnumValidatorGenerator())->generate($name, $definition, new DtoGenerationContext())[$name] ?? [];
+        $enumRules = array_values(array_filter(
+            $enumRules,
+            fn (mixed $rule): bool => is_string($rule) && preg_match('/^(in|enum|in_enum|enum_exists):/', $rule) === 1
+        ));
+
+        if ($enumRules === []) {
+            return $arcField;
+        }
+
+        // Bare in_enum / enum_exists (without the enum class) are replaced by their expanded form
+        $validation = array_values(array_filter(
+            (array) ($arcField['validation'] ?? []),
+            fn (mixed $rule): bool => ! in_array($rule, ['in_enum', 'enum_exists'], true)
+        ));
+
+        $arcField['validation'] = array_values(array_unique(array_merge($validation, $enumRules)));
+
+        return $arcField;
     }
 
     /**
