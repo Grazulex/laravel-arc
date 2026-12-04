@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Grazulex\LaravelArc;
 
 use BackedEnum;
+use Grazulex\LaravelArc\Console\Commands\DtoDefinitionFromClassCommand;
 use Grazulex\LaravelArc\Console\Commands\DtoDefinitionInitCommand;
 use Grazulex\LaravelArc\Console\Commands\DtoDefinitionListCommand;
 use Grazulex\LaravelArc\Console\Commands\DtoDefinitionValidateCommand;
@@ -40,6 +41,7 @@ final class LaravelArcServiceProvider extends ServiceProvider
         $this->mergeConfigFrom(__DIR__.'/Config/dto.php', 'dto');
         $this->commands([
             DtoDefinitionInitCommand::class,
+            DtoDefinitionFromClassCommand::class,
             DtoDefinitionListCommand::class,
             DtoDefinitionValidateCommand::class,
             DtoGenerateCommand::class,
