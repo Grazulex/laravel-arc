@@ -4,16 +4,19 @@ declare(strict_types=1);
 
 namespace Grazulex\LaravelArc\Support\Definition;
 
+use BackedEnum;
 use DateTimeInterface;
 use Grazulex\LaravelArc\Support\Traits\Behavioral\BehavioralTraitRegistry;
 use Illuminate\Database\Eloquent\Model;
 use InvalidArgumentException;
+use ReflectionAttribute;
 use ReflectionClass;
 use ReflectionMethod;
 use ReflectionNamedType;
 use ReflectionParameter;
 use ReflectionProperty;
 use ReflectionType;
+use ReflectionUnionType;
 use Symfony\Component\Yaml\Yaml;
 use Throwable;
 use Traversable;
@@ -27,6 +30,10 @@ use UnitEnum;
  * array item types from the "@var" / "@param" docblocks, behavioral traits from the traits used
  * by the class, the model from a static fromModel() method and extra validation rules from a
  * public static rules() method. Anything that cannot be expressed in YAML is reported as a warning.
+ *
+ * Classes built with spatie/laravel-data are understood without requiring the package: Optional and
+ * Lazy union members are unwrapped, #[DataCollectionOf] gives the item type of collections and the
+ * validation attributes (#[Max], #[Email], #[Rule]...) are turned into validation rules.
  */
 final class ClassDefinitionExtractor
 {
@@ -36,6 +43,95 @@ final class ClassDefinitionExtractor
      * @var list<string>
      */
     private const DERIVED_RULES = ['required', 'nullable', 'sometimes'];
+
+    private const LARAVEL_DATA_NAMESPACE = 'Spatie\\LaravelData\\';
+
+    private const LARAVEL_DATA_OPTIONAL = 'Spatie\\LaravelData\\Optional';
+
+    private const LARAVEL_DATA_LAZY = 'Spatie\\LaravelData\\Lazy';
+
+    private const LARAVEL_DATA_COLLECTION_OF = 'Spatie\\LaravelData\\Attributes\\DataCollectionOf';
+
+    private const LARAVEL_DATA_RULE = 'Spatie\\LaravelData\\Attributes\\Validation\\Rule';
+
+    private const LARAVEL_DATA_VALIDATION_NAMESPACE = 'Spatie\\LaravelData\\Attributes\\Validation\\';
+
+    /**
+     * spatie/laravel-data validation attributes (short names) and the Laravel rule they stand for.
+     *
+     * @var array<string, string>
+     */
+    private const LARAVEL_DATA_RULES = [
+        'Accepted' => 'accepted',
+        'AcceptedIf' => 'accepted_if',
+        'ActiveUrl' => 'active_url',
+        'After' => 'after',
+        'AfterOrEqual' => 'after_or_equal',
+        'Alpha' => 'alpha',
+        'AlphaDash' => 'alpha_dash',
+        'AlphaNumeric' => 'alpha_num',
+        'ArrayType' => 'array',
+        'Bail' => 'bail',
+        'Before' => 'before',
+        'BeforeOrEqual' => 'before_or_equal',
+        'Between' => 'between',
+        'BooleanType' => 'boolean',
+        'Confirmed' => 'confirmed',
+        'CurrentPassword' => 'current_password',
+        'Date' => 'date',
+        'DateEquals' => 'date_equals',
+        'DateFormat' => 'date_format',
+        'Declined' => 'declined',
+        'DeclinedIf' => 'declined_if',
+        'Different' => 'different',
+        'Digits' => 'digits',
+        'DigitsBetween' => 'digits_between',
+        'Distinct' => 'distinct',
+        'DoesntEndWith' => 'doesnt_end_with',
+        'DoesntStartWith' => 'doesnt_start_with',
+        'Email' => 'email',
+        'EndsWith' => 'ends_with',
+        'Filled' => 'filled',
+        'GreaterThan' => 'gt',
+        'GreaterThanOrEqualTo' => 'gte',
+        'Image' => 'image',
+        'In' => 'in',
+        'InArray' => 'in_array',
+        'IntegerType' => 'integer',
+        'IP' => 'ip',
+        'IPv4' => 'ipv4',
+        'IPv6' => 'ipv6',
+        'Json' => 'json',
+        'LessThan' => 'lt',
+        'LessThanOrEqualTo' => 'lte',
+        'Lowercase' => 'lowercase',
+        'MacAddress' => 'mac_address',
+        'Max' => 'max',
+        'MaxDigits' => 'max_digits',
+        'Mimes' => 'mimes',
+        'MimeTypes' => 'mimetypes',
+        'Min' => 'min',
+        'MinDigits' => 'min_digits',
+        'MultipleOf' => 'multiple_of',
+        'NotIn' => 'not_in',
+        'NotRegex' => 'not_regex',
+        'Nullable' => 'nullable',
+        'Numeric' => 'numeric',
+        'Present' => 'present',
+        'Prohibited' => 'prohibited',
+        'Regex' => 'regex',
+        'Required' => 'required',
+        'Same' => 'same',
+        'Size' => 'size',
+        'Sometimes' => 'sometimes',
+        'StartsWith' => 'starts_with',
+        'StringType' => 'string',
+        'Timezone' => 'timezone',
+        'Ulid' => 'ulid',
+        'Uppercase' => 'uppercase',
+        'Url' => 'url',
+        'Uuid' => 'uuid',
+    ];
 
     private const IDENTIFIER_PATTERN = '/^[A-Za-z_]\w*$/';
 
@@ -100,6 +196,14 @@ final class ClassDefinitionExtractor
             }
 
             $fields[$name] = $this->field($reflection, $property, $parameter);
+        }
+
+        foreach ($reflection->getAttributes() as $attribute) {
+            $attributeName = mb_ltrim($attribute->getName(), '\\');
+
+            if (str_starts_with($attributeName, self::LARAVEL_DATA_NAMESPACE)) {
+                $this->warnings[] = 'The #['.$this->shortName($attributeName).'] class attribute is not supported and was left out.';
+            }
         }
 
         $fields = $this->applyRules($reflection, $fields, $traitFields);
@@ -262,11 +366,17 @@ final class ClassDefinitionExtractor
     private function field(ReflectionClass $owner, ReflectionProperty $property, ?ReflectionParameter $parameter): array
     {
         $name = $property->getName();
-        $type = $property->getType() ?? $parameter?->getType();
+        $declared = $property->getType() ?? $parameter?->getType();
+        [$type, $optional] = $this->unwrapLaravelDataType($name, $declared);
+        $attributes = $this->attributes($property, $parameter);
 
-        $field = $this->mapType($owner, $name, $type, $this->docType($property, $parameter));
+        $collectionOf = $this->collectionOf($owner, $attributes);
+        $docType = $this->docType($property, $parameter);
+        $itemType = $collectionOf ?? ($docType !== null ? $this->itemType($docType) : null);
 
-        if (! $type instanceof ReflectionType || $type->allowsNull()) {
+        $field = $this->mapType($owner, $name, $type, $itemType);
+
+        if (! $declared instanceof ReflectionType || $declared->allowsNull() || $optional) {
             $field['required'] = false;
         }
 
@@ -282,14 +392,230 @@ final class ClassDefinitionExtractor
             }
         }
 
+        $rules = $this->attributeRules($name, $attributes);
+
+        if ($rules !== []) {
+            $field['rules'] = $rules;
+        }
+
         return $field;
+    }
+
+    /**
+     * Remove the spatie/laravel-data Optional and Lazy members of a union type.
+     *
+     * @return array{0: ReflectionType|null, 1: bool} The type to map and whether the field is optional
+     */
+    private function unwrapLaravelDataType(string $name, ?ReflectionType $type): array
+    {
+        if (! $type instanceof ReflectionUnionType) {
+            return [$type, false];
+        }
+
+        $optional = false;
+        $lazy = false;
+        $kept = [];
+
+        foreach ($type->getTypes() as $member) {
+            if (! $member instanceof ReflectionNamedType) {
+                $kept[] = $member;
+
+                continue;
+            }
+
+            $memberName = mb_ltrim($member->getName(), '\\');
+
+            if ($member->isBuiltin()) {
+                if (mb_strtolower($memberName) !== 'null') {
+                    $kept[] = $member;
+                }
+
+                continue;
+            }
+
+            if ($this->isA($memberName, self::LARAVEL_DATA_OPTIONAL)) {
+                $optional = true;
+            } elseif ($this->isA($memberName, self::LARAVEL_DATA_LAZY)) {
+                $lazy = true;
+            } else {
+                $kept[] = $member;
+            }
+        }
+
+        if (! $optional && ! $lazy) {
+            return [$type, false];
+        }
+
+        if ($lazy) {
+            $this->warnings[] = "Field '{$name}': Lazy values are not supported, the field is always loaded.";
+        }
+
+        return [count($kept) === 1 ? $kept[0] : $type, $optional];
+    }
+
+    private function isA(string $class, string $parent): bool
+    {
+        return mb_strtolower($class) === mb_strtolower($parent) || is_a($class, $parent, true);
+    }
+
+    /**
+     * Attributes of a property, or of its constructor parameter when the property has none.
+     *
+     * @return array<int, ReflectionAttribute<object>>
+     */
+    private function attributes(ReflectionProperty $property, ?ReflectionParameter $parameter): array
+    {
+        $attributes = $property->getAttributes();
+
+        if ($attributes === [] && $parameter instanceof ReflectionParameter) {
+            return $parameter->getAttributes();
+        }
+
+        return $attributes;
+    }
+
+    /**
+     * The item class given by a spatie/laravel-data #[DataCollectionOf] attribute, written as a docblock type.
+     *
+     * @param  ReflectionClass<object>  $owner
+     * @param  array<int, ReflectionAttribute<object>>  $attributes
+     */
+    private function collectionOf(ReflectionClass $owner, array $attributes): ?string
+    {
+        foreach ($attributes as $attribute) {
+            if (mb_ltrim($attribute->getName(), '\\') !== self::LARAVEL_DATA_COLLECTION_OF) {
+                continue;
+            }
+
+            try {
+                $arguments = $attribute->getArguments();
+            } catch (Throwable) {
+                return null;
+            }
+
+            $class = $arguments[0] ?? $arguments['class'] ?? null;
+
+            if (! is_string($class) || $class === '') {
+                return null;
+            }
+
+            $resolved = $this->resolveClassName($owner, '\\'.mb_ltrim($class, '\\'));
+
+            return $resolved !== null ? '\\'.$resolved : null;
+        }
+
+        return null;
+    }
+
+    /**
+     * Validation rules given by spatie/laravel-data validation attributes.
+     * Other spatie/laravel-data attributes (mapping, casts, transformers...) are reported.
+     *
+     * @param  array<int, ReflectionAttribute<object>>  $attributes
+     * @return list<string>
+     */
+    private function attributeRules(string $name, array $attributes): array
+    {
+        $rules = [];
+
+        foreach ($attributes as $attribute) {
+            $attributeName = mb_ltrim($attribute->getName(), '\\');
+
+            if (! str_starts_with($attributeName, self::LARAVEL_DATA_NAMESPACE) || $attributeName === self::LARAVEL_DATA_COLLECTION_OF) {
+                continue;
+            }
+
+            $shortName = $this->shortName($attributeName);
+
+            if (! str_starts_with($attributeName, self::LARAVEL_DATA_VALIDATION_NAMESPACE)) {
+                $this->warnings[] = "Field '{$name}': the #[{$shortName}] attribute is not supported and was left out.";
+
+                continue;
+            }
+
+            try {
+                $arguments = $attribute->getArguments();
+            } catch (Throwable) {
+                $this->warnings[] = "Field '{$name}': the arguments of #[{$shortName}] could not be read, the rule was left out.";
+
+                continue;
+            }
+
+            if ($attributeName === self::LARAVEL_DATA_RULE) {
+                foreach ($arguments as $argument) {
+                    array_push($rules, ...$this->normalizeRules($name, $argument));
+                }
+
+                continue;
+            }
+
+            $keyword = self::LARAVEL_DATA_RULES[$shortName] ?? null;
+            $parameters = $keyword !== null ? $this->ruleParameters($arguments) : null;
+
+            if ($keyword === null || $parameters === null) {
+                $this->warnings[] = "Field '{$name}': the #[{$shortName}] validation attribute cannot be written in YAML and was left out.";
+
+                continue;
+            }
+
+            if (in_array($keyword, self::DERIVED_RULES, true)) {
+                continue;
+            }
+
+            $rules[] = $parameters === [] ? $keyword : $keyword.':'.implode(',', $parameters);
+        }
+
+        return array_values(array_unique($rules));
+    }
+
+    /**
+     * Flatten the arguments of a validation attribute into rule parameters, or null when one cannot be written.
+     *
+     * @param  array<int|string, mixed>  $arguments
+     * @return list<string>|null
+     */
+    private function ruleParameters(array $arguments): ?array
+    {
+        $parameters = [];
+
+        foreach ($arguments as $argument) {
+            if ($argument === null) {
+                continue;
+            }
+
+            if (is_array($argument)) {
+                $nested = $this->ruleParameters($argument);
+
+                if ($nested === null) {
+                    return null;
+                }
+
+                array_push($parameters, ...$nested);
+
+                continue;
+            }
+
+            if ($argument instanceof BackedEnum) {
+                $argument = $argument->value;
+            } elseif ($argument instanceof UnitEnum) {
+                $argument = $argument->name;
+            }
+
+            if (is_bool($argument) || ! is_scalar($argument)) {
+                return null;
+            }
+
+            $parameters[] = (string) $argument;
+        }
+
+        return $parameters;
     }
 
     /**
      * @param  ReflectionClass<object>  $owner
      * @return array<string, mixed>
      */
-    private function mapType(ReflectionClass $owner, string $name, ?ReflectionType $type, ?string $docType): array
+    private function mapType(ReflectionClass $owner, string $name, ?ReflectionType $type, ?string $itemType = null): array
     {
         if (! $type instanceof ReflectionType) {
             $this->warnings[] = "Field '{$name}': no type is declared, mapped to 'string'.";
@@ -311,7 +637,7 @@ final class ClassDefinitionExtractor
                 'int' => ['type' => 'integer'],
                 'float' => ['type' => 'float'],
                 'bool', 'true', 'false' => ['type' => 'boolean'],
-                'array', 'iterable' => $this->arrayField($owner, $docType),
+                'array', 'iterable' => $this->arrayField($owner, $itemType),
                 'object' => $this->unsupported($name, $typeName, 'json'),
                 default => $this->unsupported($name, $typeName, 'string'),
             };
@@ -324,13 +650,14 @@ final class ClassDefinitionExtractor
             default => mb_ltrim($typeName, '\\'),
         };
 
-        return $this->classField($name, $typeName);
+        return $this->classField($owner, $name, $typeName, $itemType);
     }
 
     /**
+     * @param  ReflectionClass<object>  $owner
      * @return array<string, mixed>
      */
-    private function classField(string $name, string $class): array
+    private function classField(ReflectionClass $owner, string $name, string $class, ?string $itemType): array
     {
         if (enum_exists($class)) {
             return ['type' => 'enum', 'class' => $class];
@@ -347,7 +674,9 @@ final class ClassDefinitionExtractor
         }
 
         if (is_a($class, Traversable::class, true)) {
-            return $this->unsupported($name, $class, 'array');
+            $this->unsupported($name, $class, 'array');
+
+            return $this->arrayField($owner, $itemType);
         }
 
         if ((new ReflectionClass($class))->isInternal()) {
@@ -371,9 +700,8 @@ final class ClassDefinitionExtractor
      * @param  ReflectionClass<object>  $owner
      * @return array<string, mixed>
      */
-    private function arrayField(ReflectionClass $owner, ?string $docType): array
+    private function arrayField(ReflectionClass $owner, ?string $itemType): array
     {
-        $itemType = $docType !== null ? $this->itemType($docType) : null;
         $items = $itemType !== null ? $this->itemConfig($owner, $itemType) : null;
 
         return $items === null ? ['type' => 'array'] : ['type' => 'array', 'items' => $items];
@@ -406,7 +734,8 @@ final class ClassDefinitionExtractor
         $base = mb_strtolower($matches[1]);
         $collections = ['array', 'list', 'iterable', 'non-empty-array', 'non-empty-list'];
 
-        if (! in_array($base, $collections, true) && $this->shortName($base) !== 'collection') {
+        // Collection, DataCollection, PaginatedDataCollection...
+        if (! in_array($base, $collections, true) && ! str_ends_with($this->shortName($base), 'collection')) {
             return null;
         }
 
@@ -710,7 +1039,13 @@ final class ClassDefinitionExtractor
 
         $method = $reflection->getMethod('rules');
 
-        if (! $method->isPublic() || ! $method->isStatic() || $method->getNumberOfRequiredParameters() > 0) {
+        if (! $method->isPublic() || ! $method->isStatic()) {
+            return $fields;
+        }
+
+        if ($method->getNumberOfRequiredParameters() > 0) {
+            $this->warnings[] = 'The rules() method needs arguments and was not called: no validation rule was copied from it.';
+
             return $fields;
         }
 
@@ -737,7 +1072,11 @@ final class ClassDefinitionExtractor
                 continue;
             }
 
-            $list = $this->normalizeRules($field, $fieldRules);
+            $existing = $fields[$field]['rules'] ?? [];
+            $list = array_values(array_unique([
+                ...(is_array($existing) ? array_values($existing) : []),
+                ...$this->normalizeRules($field, $fieldRules),
+            ]));
 
             if ($list !== []) {
                 $fields[$field]['rules'] = $list;
