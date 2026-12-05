@@ -10,6 +10,8 @@ use Symfony\Component\Yaml\Yaml;
 use Tests\Fixtures\Dtos\LegacyAddressData;
 use Tests\Fixtures\Dtos\LegacyUserData;
 use Tests\Fixtures\Enums\Status;
+use Tests\Fixtures\LaravelData\AlbumData;
+use Tests\Fixtures\LaravelData\SongData;
 
 beforeEach(function () {
     BehavioralTraitRegistry::registerDefaults();
@@ -93,6 +95,20 @@ it('fails for an unknown class or an invalid name', function () {
     expect(Artisan::output())->toContain("Invalid DTO class name 'Bad-Name'.");
 
     expect(File::exists($this->definitionPath))->toBeFalse();
+});
+
+it('creates a definition from a spatie/laravel-data class', function () {
+    $exitCode = Artisan::call('dto:definition-from-class', ['class' => AlbumData::class]);
+    $output = Artisan::output();
+
+    expect($exitCode)->toBe(0);
+    expect($output)->toContain('#[MapInputName] attribute is not supported');
+
+    $definition = Yaml::parseFile($this->definitionPath.'/albumdata.yaml');
+
+    expect($definition['header']['dto'])->toBe('AlbumData');
+    expect($definition['fields']['songs']['items'])->toEqual(['type' => 'dto', 'dto' => SongData::class]);
+    expect($definition['fields']['year']['rules'])->toBe(['min:1900', 'max:2100']);
 });
 
 it('produces a definition that passes dto:definition-validate', function () {
